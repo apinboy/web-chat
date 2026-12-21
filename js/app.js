@@ -1,0 +1,21 @@
+import {db} from './supabase.js';
+import {signIn,signUp,signOut,getSession,watchAuth} from './auth.js';
+import {listRooms,createRoom} from './rooms.js';
+import {getMessages,sendMessage,watchMessages,stopWatching} from './chat.js';
+const el=id=>document.getElementById(id);
+let user=null, activeRoom=null, channel=null, roomVersion=0;
+const seen=new Set();
+function notice(text=''){el('notice').textContent=text;}
+function showAuth(){el('auth-panel').hidden=false;el('chat-panel').hidden=true;el('identity').hidden=true;}
+function showChat(){el('auth-panel').hidden=true;el('chat-panel').hidden=false;el('identity').hidden=false;el('who').textContent=user.user_metadata?.display_name||user.email||'使用者';}
+function renderMessage(msg){if(!activeRoom||msg.room_id!==activeRoom.id||seen.has(msg.id))return;seen.add(msg.id);const box=document.createElement('article');box.className='message'+(msg.user_id===user?.id?' mine':'');const meta=document.createElement('small');const time=new Date(msg.created_at).toLocaleString('zh-TW');meta.textContent=`${msg.sender_name} · ${time}`;const text=document.createElement('p');text.textContent=msg.content;box.append(meta,text);el('messages').append(box);el('messages').scrollTop=el('messages').scrollHeight;}
+async function enterRoom(room){const version=++roomVersion;await stopWatching(channel);channel=null;activeRoom=room;seen.clear();el('messages').replaceChildren();el('room-title').textContent=room.name;el('message-input').disabled=false;el('send').disabled=false;document.querySelectorAll('.rooms button').forEach(b=>b.classList.toggle('active',b.dataset.id===room.id));channel=watchMessages(room.id,renderMessage);try{const rows=await getMessages(room.id);if(version!==roomVersion)return;for(const row of rows)renderMessage(row);}catch(err){notice(err.message);}}
+async function refreshRooms(){const rooms=await listRooms();const ul=el('room-list');ul.replaceChildren();for(const room of rooms){const li=document.createElement('li');const b=document.createElement('button');b.type='button';b.textContent=room.name;b.dataset.id=room.id;b.addEventListener('click',()=>enterRoom(room).catch(e=>notice(e.message)));li.appendChild(b);ul.appendChild(li);}if(!rooms.length)ul.textContent='尚無聊天室，請建立第一個。';else if(!activeRoom)await enterRoom(rooms[0]);}
+async function reset(){++roomVersion;await stopWatching(channel);channel=null;activeRoom=null;seen.clear();el('messages').replaceChildren();el('room-title').textContent='選擇聊天室';el('message-input').disabled=true;el('send').disabled=true;}
+async function applySession(session){const id=session?.user?.id||null;if(!id){user=null;await reset();showAuth();return;}const changed=user?.id!==id;user=session.user;showChat();if(changed){await reset();await refreshRooms();}}
+el('auth-form').addEventListener('submit',async ev=>{ev.preventDefault();notice();try{await signIn(el('email').value.trim(),el('password').value);}catch(e){notice(e.message);}});
+el('signup').addEventListener('click',async()=>{notice();const form=el('auth-form');if(!form.reportValidity())return;try{const result=await signUp(el('email').value.trim(),el('password').value,el('nickname').value.trim());notice(result.session?'註冊成功，已登入。':'請前往信箱驗證後再登入。');}catch(e){notice(e.message);}});
+el('logout').addEventListener('click',async()=>{try{await signOut();}catch(e){notice(e.message);}});
+el('room-form').addEventListener('submit',async ev=>{ev.preventDefault();if(!user)return;notice();const name=el('room-name').value.trim();if(!name)return;try{const room=await createRoom(name,user.id);el('room-name').value='';await refreshRooms();await enterRoom(room);}catch(e){notice(e.message);}});
+el('message-form').addEventListener('submit',async ev=>{ev.preventDefault();if(!user||!activeRoom)return;const content=el('message-input').value.trim();if(!content)return;const btn=el('send');btn.disabled=true;try{await sendMessage(activeRoom.id,user,content);el('message-input').value='';}catch(e){notice(e.message);}finally{btn.disabled=false;el('message-input').focus();}});
+(async()=>{try{const session=await getSession();await applySession(session);watchAuth(session=>{applySession(session).catch(e=>notice(e.message));});}catch(e){notice(e.message);showAuth();}})();

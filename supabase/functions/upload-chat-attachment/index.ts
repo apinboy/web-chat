@@ -80,13 +80,16 @@ Deno.serve(async request => {
     auth: { persistSession: false, autoRefreshToken: false }
   });
   const path = `${room.id}/${authData.user.id}/${objectId}.${details.extension}`;
-  const { error: uploadError } = await admin.storage.from(BUCKET).upload(path, file, {
+  const verifiedFile = new File([file], details.name, {
+    type: details.mime,
+    lastModified: file.lastModified
+  });
+  const { error: uploadError } = await admin.storage.from(BUCKET).upload(path, verifiedFile, {
     contentType: details.mime,
     upsert: false,
     metadata: {
       uploader_id: authData.user.id,
-      room_id: room.id,
-      mimetype: details.mime
+      room_id: room.id
     }
   });
   if (uploadError) return respond(400, { error: uploadError.message });

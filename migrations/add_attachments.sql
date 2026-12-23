@@ -54,8 +54,8 @@ as $$
        from storage.objects object
        where object.bucket_id = 'chat-attachments'
          and object.name = object_name
-         and object.metadata->>'uploader_id' = auth.uid()::text
-         and object.metadata->>'room_id' = expected_room_id::text
+         and object.user_metadata->>'uploader_id' = auth.uid()::text
+         and object.user_metadata->>'room_id' = expected_room_id::text
          and object.metadata->>'mimetype' = expected_mime
      );
 $$;
@@ -74,7 +74,7 @@ as $$
          from storage.objects object
          where object.bucket_id = 'chat-attachments'
            and object.name = object_name
-           and object.metadata->>'uploader_id' = auth.uid()::text
+           and object.user_metadata->>'uploader_id' = auth.uid()::text
        )
        or exists (
          select 1
@@ -104,6 +104,9 @@ revoke all on function public.chat_attachment_is_referenced(text) from public, a
 grant execute on function public.chat_attachment_is_owned(text, uuid, text) to authenticated;
 grant execute on function public.chat_attachment_is_readable(text) to authenticated;
 grant execute on function public.chat_attachment_is_referenced(text) to authenticated;
+alter function public.chat_attachment_is_owned(text, uuid, text) owner to postgres;
+alter function public.chat_attachment_is_readable(text) owner to postgres;
+alter function public.chat_attachment_is_referenced(text) owner to postgres;
 
 drop policy if exists "signed in can send messages" on public.messages;
 create policy "signed in can send messages" on public.messages
@@ -142,6 +145,6 @@ drop policy if exists "users can clean up own chat attachments" on storage.objec
 create policy "users can clean up own chat attachments" on storage.objects
 for delete to authenticated using (
   bucket_id = 'chat-attachments'
-  and metadata->>'uploader_id' = (select auth.uid()::text)
+  and user_metadata->>'uploader_id' = (select auth.uid()::text)
   and not public.chat_attachment_is_referenced(name)
 );

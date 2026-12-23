@@ -251,7 +251,8 @@ test('database policies constrain reads and message references to owner and post
   assert.match(edgeFunction, /metadata:\s*\{/);
   assert.match(edgeFunction, /uploader_id:\s*authData\.user\.id/);
   assert.match(edgeFunction, /room_id:\s*room\.id/);
-  assert.match(edgeFunction, /mimetype:\s*details\.mime/);
+  assert.match(edgeFunction, /contentType:\s*details\.mime/);
+  assert.match(edgeFunction, /new File\(\[file\], details\.name,[\s\S]*type:\s*details\.mime/);
   assert.doesNotMatch(edgeFunction, /uploader_id:\s*(roomId|objectId|form\.get)/);
   assert.doesNotMatch(edgeFunction, /upsert:\s*true/);
 
@@ -268,13 +269,19 @@ test('RLS helpers isolate cross-table checks and DELETE blocks referenced object
   for (const sql of [migration, schema]) {
     assert.match(sql, /security definer/i);
     assert.match(sql, /set search_path = pg_catalog, public, storage/i);
-    assert.match(sql, /from storage\.objects object[\s\S]*object\.metadata->>'uploader_id'/i);
+    assert.match(sql, /from storage\.objects object[\s\S]*object\.user_metadata->>'uploader_id'/i);
+    assert.match(sql, /object\.user_metadata->>'room_id'/i);
+    assert.match(sql, /object\.metadata->>'mimetype'/i);
     assert.match(sql, /chat_attachment_is_owned\(attachment_path, room_id, attachment_mime\)/);
     assert.match(sql, /chat_attachment_is_readable\(name\)/);
   }
 
   assert.match(migration, /create or replace function public\.chat_attachment_is_referenced/);
   assert.match(migration, /and not public\.chat_attachment_is_referenced\(name\)/);
+  assert.match(migration, /alter function public\.chat_attachment_is_owned\(text, uuid, text\) owner to postgres/);
+  assert.match(migration, /alter function public\.chat_attachment_is_readable\(text\) owner to postgres/);
+  assert.match(migration, /alter function public\.chat_attachment_is_referenced\(text\) owner to postgres/);
+  assert.match(migration, /user_metadata->>'uploader_id' = \(select auth\.uid\(\)::text\)/);
   assert.doesNotMatch(migration, /create policy "signed in can send messages"[\s\S]*from storage\.objects/is);
   assert.doesNotMatch(migration, /create policy "authenticated can read own or messaged attachments"[\s\S]*from public\.messages/is);
 
@@ -293,7 +300,7 @@ test('Edge upload function uses server-only identity metadata and locally deploy
   assert.match(edgeFunction, /getUser\(token\)/);
   assert.match(edgeFunction, /uploader_id:\s*authData\.user\.id/);
   assert.match(edgeFunction, /room_id:\s*room\.id/);
-  assert.match(edgeFunction, /mimetype:\s*details\.mime/);
+  assert.match(edgeFunction, /contentType:\s*details\.mime/);
   assert.doesNotMatch(edgeFunction, /uploader_id:\s*form\.get|room_id:\s*roomId|mimetype:\s*file\.type/);
   assert.match(edgeValidation, /MAX_FILE_SIZE = 10 \* 1024 \* 1024/);
   assert.match(edgeValidation, /validateSignature/);

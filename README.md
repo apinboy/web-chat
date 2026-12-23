@@ -28,6 +28,7 @@ py -m http.server 5500
 - RLS 控制登入使用者讀取及發送訊息，防止冒用 `user_id`；`sender_name` 為顯示用資料，不是可信身分驗證欄位。
 - 使用 Postgres Changes，適合此入門版；大量流量需額外規劃效能、分頁與訊息管理。
 - 附件儲存在私有 `chat-attachments` bucket；登入使用者只能讀取已送出的附件及自己的待發附件，並只能清除自己的附件。上傳只透過驗證使用者與檔案內容的 Edge Function，Storage 不允許前端直接上傳。下載及圖片預覽使用 60 秒 Signed URL，不建立公開 URL。
+- Edge Function 透過 supabase-js v2 的 Storage `metadata` upload option 寫入 `storage.objects.user_metadata`（`uploader_id`、`room_id`）；`contentType` 則寫入系統 `storage.objects.metadata->>'mimetype'`。RLS helpers 對應讀取各自正確欄位。
 - 支援 JPG、PNG、WebP、PDF、DOCX、XLSX、ZIP；上傳時檢查副檔名、MIME 與檔案簽章，Office 文件也檢查 ZIP 目錄項目；單檔上限 10 MiB。資料庫及 Storage 均限制檔案大小、類型和 UUID 路徑。
 - 未提供私密房間、管理員權限、刪除/編輯訊息及垃圾訊息防護。
 - 網頁依賴 `esm.sh` CDN，因此需網路連線。

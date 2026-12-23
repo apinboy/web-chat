@@ -34,6 +34,28 @@ async function listGroupObjects(storage: ReturnType<typeof createClient>['storag
   return paths;
 }
 
+async function listDatabaseAttachmentPaths(admin: ReturnType<typeof createClient>, roomId: string) {
+  const { data, error } = await admin.from('messages')
+    .select('attachment_path')
+    .eq('room_id', roomId)
+    .not('attachment_path', 'is', null);
+  if (error) throw new Error(`無法列出資料庫附件：${error.message}`);
+  return [...new Set((data || [])
+    .map(row => row.attachment_path)
+    .filter((path): path is string => typeof path === 'string' && path.startsWith(`${roomId}/`)))];
+}
+
+async function assertDeletionAllowed(admin: ReturnType<typeof createClient>, roomId: string) {
+  const { data, error } = await admin.from('rooms')
+    .select('id,status,legal_hold,room_type')
+    .eq('id', roomId)
+    .maybeSingle();
+  if (error) throw new Error(`無法重新驗證清理權限：${error.message}`);
+  if (!data || data.room_type !== 'private') throw new Error('私人群組不存在。');
+  if (data.legal_hold) throw new Error('清理期間偵測到資料保留，已停止永久刪除。');
+  if (data.status !== 'purging') throw new Error('群組未處於永久刪除清理狩態。');
+}
+
 Deno.serve(async request => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (request.method !== 'POST') return respond(405, { error: 'Method not allowed.' });
@@ -83,7 +105,10 @@ Deno.serve(async request => {
   if (room.legal_hold) return respond(409, { error: 'Groups under legal hold cannot be permanently deleted.' });
 
   try {
-    let objectPaths = await listGroupObjects(admin.storage, room.id);
+    let storagePaths = await listGroupObjects(admin.storage, room.id);
+    const databasePaths = await listDatabaseAttachmentPaths(admin, room.id);
+    let objectPaths = [...new Set([...storagePaths, ...databasePaths])]
+      .filter(path => path.startsWith(`${room.id}/`));
     const { error: beginError } = await admin.rpc('begin_group_permanent_delete', {
       target_room: room.id,
       actor: authData.user.id,
@@ -91,9 +116,14 @@ Deno.serve(async request => {
       deletion_reason: input.reason.trim()
     });
     if (beginError) throw new Error(beginError.message);
+    await assertDeletionAllowed(admin, room.id);
 
     for (let attempt = 0; attempt < 5; attempt++) {
-      objectPaths = await listGroupObjects(admin.storage, room.id);
+      await assertDeletionAllowed(admin, room.id);
+      storagePaths = await listGroupObjects(admin.storage, room.id);
+      const freshDatabasePaths = await listDatabaseAttachmentPaths(admin, room.id);
+      objectPaths = [...new Set([...storagePaths, ...freshDatabasePaths])]
+        .filter(path => path.startsWith(`${room.id}/`));
       const { error: refreshError } = await admin.rpc('begin_group_permanent_delete', {
         target_room: room.id,
         actor: authData.user.id,
@@ -101,7 +131,9 @@ Deno.serve(async request => {
         deletion_reason: input.reason.trim()
       });
       if (refreshError) throw new Error(refreshError.message);
+      await assertDeletionAllowed(admin, room.id);
       for (let index = 0; index < objectPaths.length; index += 100) {
+        await assertDeletionAllowed(admin, room.id);
         const { error } = await admin.storage.from(BUCKET).remove(objectPaths.slice(index, index + 100));
         if (error) throw new Error(`附件清理失敗：${error.message}`);
       }
@@ -110,6 +142,11 @@ Deno.serve(async request => {
       if (attempt === 4) throw new Error(`仍有 ${remaining.length} 個附件未能清理。`);
     }
 
+    await assertDeletionAllowed(admin, room.id);
+    const finalRemaining = await listGroupObjects(admin.storage, room.id);
+    if (finalRemaining.length) {
+      throw new Error(`Storage 清空驗證失敗，仍有 ${finalRemaining.length} 個附件。`);
+    }
     const { error: completeError } = await admin.rpc('complete_group_permanent_delete', {
       target_room: room.id,
       actor: authData.user.id
@@ -120,6 +157,7 @@ Deno.serve(async request => {
     const message = error instanceof Error ? error.message : 'Permanent deletion failed.';
     const { error: trackingError } = await admin.rpc('fail_group_permanent_delete', {
       target_room: room.id,
+      actor: authData.user.id,
       error_message: message
     });
     const suffix = trackingError ? ` Deletion failure could not be recorded: ${trackingError.message}` : '';

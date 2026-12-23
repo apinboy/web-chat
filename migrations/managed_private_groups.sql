@@ -178,23 +178,25 @@ create or replace function public.chat_can_read_room(target_room uuid)
 returns boolean language sql stable security definer
 set search_path = pg_catalog, public
 as $$
-  select auth.uid() is not null and (
-    public.chat_is_super_admin()
-    or (
-      public.chat_is_approved()
-      and exists (
-        select 1 from public.rooms r
-        where r.id = target_room and r.status = 'active'
-          and (
-            r.room_type = 'public'
-            or exists (
-              select 1 from public.room_members m
-              where m.room_id = r.id and m.user_id = auth.uid()
+  select auth.uid() is not null
+    and exists (
+      select 1 from public.rooms r
+      where r.id = target_room
+        and (
+          public.chat_is_super_admin()
+          or (
+            r.status = 'active'
+            and public.chat_is_approved()
+            and (
+              r.room_type = 'public'
+              or exists (
+                select 1 from public.room_members m
+                where m.room_id = r.id and m.user_id = auth.uid()
+              )
             )
           )
-      )
-    )
-  );
+        )
+    );
 $$;
 
 create or replace function public.chat_can_write_room(target_room uuid)
@@ -657,13 +659,21 @@ room_label text;
 saved_paths text[];
 begin
   if auth.role() <> 'service_role' then raise exception 'Trusted service role is required.'; end if;
-  if actor <> '1256920b-010c-4792-b75e-25662ae95355'::uuid then raise exception 'Super administrator permission is required.'; end if;
+  if actor <> '1256920b-010c-4792-b75e-25662ae95355'::uuid
+    or not exists (
+      select 1 from auth.users u
+      join public.member_profiles p on p.user_id = u.id
+      where u.id = actor
+        and lower(u.email) = 'apinboy@gmail.com'
+        and p.status = 'approved'
+        and p.is_super_admin
+    ) then raise exception 'Super administrator permission is required.'; end if;
   if char_length(trim(deletion_reason)) not between 1 and 1000 then raise exception 'A deletion reason is required.'; end if;
   select status, legal_hold, name into current_state, held, room_label
     from public.rooms where id = target_room and room_type = 'private' for update;
   if not found then raise exception 'Group not found.'; end if;
   if held then raise exception 'Groups under legal hold cannot be permanently deleted.'; end if;
-  if current_state <> 'purging' then
+  if current_state in ('active', 'locked', 'deleted') then
     if exists (select 1 from public.group_permanent_delete_jobs where room_id = target_room) then
       raise exception 'A deletion job already exists; retry cleanup instead.';
     end if;
@@ -694,13 +704,24 @@ begin
 end;
 $$;
 
-create or replace function public.fail_group_permanent_delete(target_room uuid, error_message text)
+create or replace function public.fail_group_permanent_delete(
+  target_room uuid, actor uuid, error_message text
+)
 returns void language plpgsql security definer
 set search_path = pg_catalog, public
 as $$
 declare room_label text;
 begin
   if auth.role() <> 'service_role' then raise exception 'Trusted service role is required.'; end if;
+  if actor <> '1256920b-010c-4792-b75e-25662ae95355'::uuid
+    or not exists (
+      select 1 from auth.users u
+      join public.member_profiles p on p.user_id = u.id
+      where u.id = actor
+        and lower(u.email) = 'apinboy@gmail.com'
+        and p.status = 'approved'
+        and p.is_super_admin
+    ) then raise exception 'Super administrator permission is required.'; end if;
   select name into room_label from public.rooms where id = target_room;
   update public.group_permanent_delete_jobs set status = 'failed',
     last_error = left(coalesce(error_message, 'Storage cleanup failed.'), 1000), updated_at = now()
@@ -720,21 +741,33 @@ set search_path = pg_catalog, public
 as $$
 declare room_label text;
 held boolean;
+room_state text;
+job_status text;
+job_actor uuid;
 begin
   if auth.role() <> 'service_role' then raise exception 'Trusted service role is required.'; end if;
-  select name, legal_hold into room_label, held from public.rooms
+  if actor <> '1256920b-010c-4792-b75e-25662ae95355'::uuid
+    or not exists (
+      select 1 from auth.users u
+      join public.member_profiles p on p.user_id = u.id
+      where u.id = actor
+        and lower(u.email) = 'apinboy@gmail.com'
+        and p.status = 'approved'
+        and p.is_super_admin
+    ) then raise exception 'Super administrator permission is required.'; end if;
+  select name, legal_hold, status into room_label, held, room_state from public.rooms
     where id = target_room and room_type = 'private' for update;
-  if not found then
-    if exists (
-      select 1 from public.group_audit_logs
-      where room_id = target_room and action = 'permanently_deleted'
-    ) then return; end if;
-    raise exception 'Group not found.';
-  end if;
+  if not found then raise exception 'Group not found.'; end if;
   if held then raise exception 'Groups under legal hold cannot be permanently deleted.'; end if;
-  if not exists (select 1 from public.group_permanent_delete_jobs where room_id = target_room) then
+  if room_state <> 'purging' then raise exception 'The group is not in purging state.'; end if;
+  select status, started_by into job_status, job_actor
+    from public.group_permanent_delete_jobs where room_id = target_room;
+  if not found then
     raise exception 'No tracked deletion job exists for this group.';
   end if;
+  if job_status <> 'pending' then raise exception 'The cleanup job is not in pending state.'; end if;
+  if job_status = 'failed' then raise exception 'Cannot complete after cleanup failure.'; end if;
+  if job_actor <> actor then raise exception 'Cleanup actor does not match the super administrator.'; end if;
   insert into public.group_audit_logs (room_id, room_name, actor_id, action)
   values (target_room, room_label, actor, 'permanently_deleted');
   delete from public.rooms where id = target_room;
@@ -743,13 +776,13 @@ end;
 $$;
 
 revoke all on function public.begin_group_permanent_delete(uuid, uuid, text[], text) from public, anon, authenticated;
-revoke all on function public.fail_group_permanent_delete(uuid, text) from public, anon, authenticated;
+revoke all on function public.fail_group_permanent_delete(uuid, uuid, text) from public, anon, authenticated;
 revoke all on function public.complete_group_permanent_delete(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.begin_group_permanent_delete(uuid, uuid, text[], text) to service_role;
-grant execute on function public.fail_group_permanent_delete(uuid, text) to service_role;
+grant execute on function public.fail_group_permanent_delete(uuid, uuid, text) to service_role;
 grant execute on function public.complete_group_permanent_delete(uuid, uuid) to service_role;
 alter function public.begin_group_permanent_delete(uuid, uuid, text[], text) owner to postgres;
-alter function public.fail_group_permanent_delete(uuid, text) owner to postgres;
+alter function public.fail_group_permanent_delete(uuid, uuid, text) owner to postgres;
 alter function public.complete_group_permanent_delete(uuid, uuid) owner to postgres;
 
 create or replace function public.prevent_group_data_delete_on_hold()

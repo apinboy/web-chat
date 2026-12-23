@@ -59,6 +59,11 @@ test('permanent deletion is service-role-only, hold-checked, and cleans Storage 
   assert.match(sql, /group_permanent_delete_jobs/);
   assert.match(sql, /'permanently_deleted'/);
   assert.match(sql, /'permanent_delete_started', trim\(deletion_reason\)/);
+  assert.match(sql, /room_state <> 'purging'/);
+  assert.match(sql, /job_status <> 'pending'/);
+  assert.match(sql, /job_actor <> actor/);
+  assert.match(sql, /Cannot complete after cleanup failure/);
+  assert.match(sql, /lower\(u\.email\) = 'apinboy@gmail\.com'/);
   assert.match(deletionFunction, /authData\.user\.id !== SUPER_ADMIN_ID/);
   assert.match(deletionFunction, /input\.reason\.trim\(\)/);
   assert.match(deletionFunction, /storage\.from\(BUCKET\)\.remove/);
@@ -66,6 +71,50 @@ test('permanent deletion is service-role-only, hold-checked, and cleans Storage 
   assert.match(deletionFunction, /fail_group_permanent_delete/);
   assert.match(app, /window\.confirm\(`確定永久刪除/);
   assert.match(app, /window\.confirm\('再次確認/);
+});
+
+test('room read permission requires an existing room and active membership for non-admin users', () => {
+  const helper = sql.match(/create or replace function public\.chat_can_read_room[\s\S]*?\n\$\$;/)?.[0] || '';
+  assert.match(helper, /exists\s*\(\s*select 1 from public\.rooms r\s*where r\.id = target_room/);
+  assert.match(helper, /public\.chat_is_super_admin\(\)/);
+  assert.match(helper, /r\.status = 'active'/);
+  assert.match(helper, /r\.room_type = 'public'/);
+  assert.match(helper, /m\.room_id = r\.id and m\.user_id = auth\.uid\(\)/);
+});
+
+test('permanent cleanup discovers Storage and database attachments, retries, and verifies empty Storage', () => {
+  assert.match(deletionFunction, /listGroupObjects/);
+  assert.match(deletionFunction, /listDatabaseAttachmentPaths/);
+  assert.match(deletionFunction, /\[\.\.\.new Set\(\[\.\.\.storagePaths, \.\.\.databasePaths\]\)\]/);
+  assert.doesNotMatch(deletionFunction, /paths:\s*input\.(paths|object_paths)/);
+  assert.match(deletionFunction, /for \(let index = 0; index < objectPaths\.length; index \+= 100\)/);
+  assert.match(deletionFunction, /const remaining = await listGroupObjects/);
+  assert.match(deletionFunction, /if \(!remaining\.length\) break/);
+  assert.match(deletionFunction, /finalRemaining/);
+  assert.match(deletionFunction, /for \(let attempt = 0; attempt < 5; attempt\+\+\)/);
+  assert.match(deletionFunction, /fail_group_permanent_delete/);
+  assert.match(deletionFunction, /actor: authData\.user\.id/);
+  assert.match(deletionFunction, /assertDeletionAllowed/);
+});
+
+test('cleanup failure and missing or retained attachments cannot complete the deletion', () => {
+  assert.match(deletionFunction, /附件清理失敗/);
+  assert.match(deletionFunction, /Storage 清空驗證失敗/);
+  assert.match(deletionFunction, /仍有 \$\{remaining\.length\} 個附件未能清理/);
+  assert.match(deletionFunction, /清理期間偵測到資料保留/);
+  assert.match(sql, /status text not null default 'pending'/);
+  assert.match(sql, /job_status <> 'pending'/);
+  assert.match(sql, /update public\.group_permanent_delete_jobs set status = 'failed'/);
+});
+
+test('legal hold blocks permanent deletion and makes Storage deletion checks hold-aware', () => {
+  assert.match(sql, /held then raise exception 'Groups under legal hold cannot be permanently deleted\.'/);
+  assert.match(sql, /superadmin_set_legal_hold[\s\S]*current_state = 'purging'/);
+  assert.match(sql, /chat_can_delete_unreferenced_attachment/);
+  assert.match(sql, /r\.legal_hold/);
+  assert.match(deletionFunction, /data\.legal_hold/);
+  assert.match(deletionFunction, /清理期間偵測到資料保留/);
+  assert.match(sql, /prevent_group_data_delete_on_hold/);
 });
 
 test('upload Edge Function blocks attachments for inactive groups and schema includes migration', () => {

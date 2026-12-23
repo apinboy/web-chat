@@ -70,34 +70,126 @@ Deno.serve(async request => {
   if (!details) return respond(400, { error: 'A file is required.' });
 
   const { data: room, error: roomError } = await userClient.from('rooms')
-    .select('id')
+    .select('id,status')
     .eq('id', roomId)
     .maybeSingle();
   if (roomError) return respond(500, { error: 'Could not verify the chat room.' });
   if (!room) return respond(404, { error: 'Chat room was not found.' });
+  if (room.status !== 'active') {
+    return respond(403, { error: 'Attachments cannot be uploaded to locked or deleted groups.' });
+  }
+  const { data: canWrite, error: permissionError } = await userClient.rpc('chat_can_write_room', {
+    target_room: room.id
+  });
+  if (permissionError) return respond(500, { error: 'Could not verify permission to upload to this group.' });
+  if (!canWrite) return respond(403, { error: 'You are not a member of this group.' });
 
   const admin = createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false }
   });
+  const { error: reservationError } = await userClient.rpc('reserve_chat_attachment_upload', {
+    target_room: room.id,
+    target_object_id: objectId
+  });
+  if (reservationError) {
+    console.error(JSON.stringify({
+      event: 'attachment_upload_reservation_failed',
+      room_id: room.id,
+      actor_id: authData.user.id,
+      error: reservationError.message
+    }));
+    return respond(403, { error: 'The group no longer accepts attachments.' });
+  }
+
   const path = `${room.id}/${authData.user.id}/${objectId}.${details.extension}`;
   const verifiedFile = new File([file], details.name, {
     type: details.mime,
     lastModified: file.lastModified
   });
-  const { error: uploadError } = await admin.storage.from(BUCKET).upload(path, verifiedFile, {
-    contentType: details.mime,
-    upsert: false,
-    metadata: {
-      uploader_id: authData.user.id,
-      room_id: room.id
+  let response: Response;
+  try {
+    const { error: uploadError } = await admin.storage.from(BUCKET).upload(path, verifiedFile, {
+      contentType: details.mime,
+      upsert: false,
+      metadata: {
+        uploader_id: authData.user.id,
+        room_id: room.id
+      }
+    });
+    if (uploadError) {
+      console.error(JSON.stringify({
+        event: 'attachment_upload_failed',
+        room_id: room.id,
+        actor_id: authData.user.id,
+        error: uploadError.message
+      }));
+      response = respond(500, { error: 'Attachment upload failed.' });
+    } else {
+      const { data: stillCanWrite, error: finalPermissionError } = await userClient.rpc('chat_can_write_room', {
+        target_room: room.id
+      });
+      if (finalPermissionError || !stillCanWrite) {
+        const { error: cleanupError } = await admin.storage.from(BUCKET).remove([path]);
+        if (finalPermissionError) {
+          console.error(JSON.stringify({
+            event: 'post_upload_permission_check_failed',
+            room_id: room.id,
+            actor_id: authData.user.id,
+            error: finalPermissionError.message
+          }));
+        }
+        if (cleanupError) {
+          console.error(JSON.stringify({
+            event: 'post_upload_cleanup_failed',
+            room_id: room.id,
+            actor_id: authData.user.id,
+            error: cleanupError.message
+          }));
+          response = respond(500, { error: 'Attachment upload failed.' });
+        } else {
+          response = respond(403, { error: 'The group no longer accepts attachments.' });
+        }
+      } else {
+        response = respond(201, {
+          path,
+          name: details.name,
+          mime: details.mime,
+          size: details.size
+        });
+      }
     }
-  });
-  if (uploadError) return respond(400, { error: uploadError.message });
+  } catch (error) {
+    console.error(JSON.stringify({
+      event: 'attachment_upload_exception',
+      room_id: room.id,
+      actor_id: authData.user.id,
+      error: error instanceof Error ? error.message : String(error)
+    }));
+    response = respond(500, { error: 'Attachment upload failed.' });
+  }
 
-  return respond(201, {
-    path,
-    name: details.name,
-    mime: details.mime,
-    size: details.size
+  const { error: releaseError } = await admin.rpc('release_chat_attachment_upload', {
+    target_object_id: objectId
   });
+  if (releaseError) {
+    console.error(JSON.stringify({
+      event: 'attachment_upload_reservation_release_failed',
+      room_id: room.id,
+      actor_id: authData.user.id,
+      error: releaseError.message
+    }));
+    if (response.status === 201) {
+      const { error: cleanupError } = await admin.storage.from(BUCKET).remove([path]);
+      if (cleanupError) {
+        console.error(JSON.stringify({
+          event: 'reservation_release_cleanup_failed',
+          room_id: room.id,
+          actor_id: authData.user.id,
+          error: cleanupError.message
+        }));
+      }
+    }
+    return respond(500, { error: 'Attachment upload failed.' });
+  }
+  return response;
 });

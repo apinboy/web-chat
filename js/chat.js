@@ -4,14 +4,31 @@ import { describeAttachment, isExpectedPath, safeAttachmentName } from './attach
 const BUCKET = 'chat-attachments';
 const SIGNED_URL_TTL_SECONDS = 60;
 
-export async function getMessages(roomId) {
-  const { data, error } = await db.from('messages')
-    .select('id,room_id,user_id,sender_name,content,created_at,attachment_path,attachment_name,attachment_mime,attachment_size')
-    .eq('room_id', roomId)
-    .order('created_at', { ascending: false })
-    .limit(100);
-  if (error) throw error;
-  return data.reverse();
+export async function getMessages(roomId, includeAll = false) {
+  const columns = 'id,room_id,user_id,sender_name,content,created_at,attachment_path,attachment_name,attachment_mime,attachment_size';
+  if (!includeAll) {
+    const { data, error } = await db.from('messages')
+      .select(columns)
+      .eq('room_id', roomId)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) throw error;
+    return data.reverse();
+  }
+
+  const messages = [];
+  const pageSize = 500;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await db.from('messages')
+      .select(columns)
+      .eq('room_id', roomId)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    messages.push(...data);
+    if (data.length < pageSize) return messages;
+  }
 }
 
 export async function sendMessage(roomId, user, content, file) {

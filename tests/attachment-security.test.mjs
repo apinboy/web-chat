@@ -226,22 +226,33 @@ test('database policies constrain reads and message references to owner and post
   const migration = await readFile(new URL('../migrations/add_attachments.sql', import.meta.url), 'utf8');
   const schema = await readFile(new URL('../schema.sql', import.meta.url), 'utf8');
   for (const sql of [migration, schema]) {
-    assert.match(sql, /metadata->>'uploader_id' = \(select auth\.uid\(\)::text\) or\s+exists \(select 1 from public\.messages where attachment_path = storage\.objects\.name\)/);
-    assert.match(sql, /object\.metadata->>'mimetype' = attachment_mime/);
-    assert.match(sql, /metadata->>'uploader_id' = \(select auth\.uid\(\)::text\)/);
-    assert.match(sql, /metadata->>'room_id' = room_id::text/);
+    assert.match(sql, /security definer/i);
+    assert.match(sql, /set search_path = pg_catalog, public, storage/i);
+    assert.match(sql, /chat_attachment_is_owned/);
+    assert.match(sql, /chat_attachment_is_readable/);
+    assert.match(sql, /chat_attachment_is_referenced/);
+    assert.match(sql, /revoke all on function public\.chat_attachment_/);
+    assert.match(sql, /grant execute on function public\.chat_attachment_/);
     assert.match(sql, /char_length\(trim\(content\)\) > 0 or attachment_path is not null/);
   }
   assert.match(schema, /sender_name text not null check\(char_length\(sender_name\) between 1 and 100\)/);
   assert.match(migration, /create policy "authenticated can read own or messaged attachments"/);
-  assert.doesNotMatch(migration, /for select to authenticated using \(bucket_id = 'chat-attachments'\)/);
+  assert.match(migration, /public\.chat_attachment_is_readable\(name\)/);
+  assert.doesNotMatch(migration, /exists \(select 1 from public\.messages where attachment_path = storage\.objects\.name\)/);
+  assert.match(migration, /public\.chat_attachment_is_owned\(attachment_path, room_id, attachment_mime\)/);
+  assert.doesNotMatch(migration, /for insert to authenticated[\s\S]*exists \([\s\S]*storage\.objects/im);
   assert.match(migration, /drop policy if exists "users can upload own chat attachments"/);
   assert.doesNotMatch(migration, /create policy "users can upload own chat attachments"/);
+  assert.match(migration, /and not public\.chat_attachment_is_referenced\(name\)/);
   const edgeFunction = await readFile(new URL('../supabase/functions/upload-chat-attachment/index.ts', import.meta.url), 'utf8');
   assert.match(edgeFunction, /describeAttachment\(file\)/);
   assert.match(edgeFunction, /SUPABASE_SERVICE_ROLE_KEY/);
   assert.match(edgeFunction, /getUser\(token\)/);
-  assert.match(edgeFunction, /metadata:\s*\{\s*uploader_id:/);
+  assert.match(edgeFunction, /metadata:\s*\{/);
+  assert.match(edgeFunction, /uploader_id:\s*authData\.user\.id/);
+  assert.match(edgeFunction, /room_id:\s*room\.id/);
+  assert.match(edgeFunction, /mimetype:\s*details\.mime/);
+  assert.doesNotMatch(edgeFunction, /uploader_id:\s*(roomId|objectId|form\.get)/);
   assert.doesNotMatch(edgeFunction, /upsert:\s*true/);
 
   const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
@@ -249,4 +260,41 @@ test('database policies constrain reads and message references to owner and post
   assert.match(app, /setFreshImageUrl\(image, message, retries - 1\)/);
   assert.match(app, /const response = await fetch\(url\)/);
   assert.match(app, /if \(!response\.ok\) throw new Error/);
+});
+
+test('RLS helpers isolate cross-table checks and DELETE blocks referenced objects', async () => {
+  const migration = await readFile(new URL('../migrations/add_attachments.sql', import.meta.url), 'utf8');
+  const schema = await readFile(new URL('../schema.sql', import.meta.url), 'utf8');
+  for (const sql of [migration, schema]) {
+    assert.match(sql, /security definer/i);
+    assert.match(sql, /set search_path = pg_catalog, public, storage/i);
+    assert.match(sql, /from storage\.objects object[\s\S]*object\.metadata->>'uploader_id'/i);
+    assert.match(sql, /chat_attachment_is_owned\(attachment_path, room_id, attachment_mime\)/);
+    assert.match(sql, /chat_attachment_is_readable\(name\)/);
+  }
+
+  assert.match(migration, /create or replace function public\.chat_attachment_is_referenced/);
+  assert.match(migration, /and not public\.chat_attachment_is_referenced\(name\)/);
+  assert.doesNotMatch(migration, /create policy "signed in can send messages"[\s\S]*from storage\.objects/is);
+  assert.doesNotMatch(migration, /create policy "authenticated can read own or messaged attachments"[\s\S]*from public\.messages/is);
+
+  assert.match(migration, /revoke all on function public\.chat_attachment_is_owned\(text, uuid, text\) from public, anon/);
+  assert.match(migration, /grant execute on function public\.chat_attachment_is_owned\(text, uuid, text\) to authenticated/);
+});
+
+test('Edge upload function uses server-only identity metadata and locally deployable validation', async () => {
+  const edgeFunction = await readFile(new URL('../supabase/functions/upload-chat-attachment/index.ts', import.meta.url), 'utf8');
+  const edgeValidation = await readFile(
+    new URL('../supabase/functions/upload-chat-attachment/attachment-validation.ts', import.meta.url),
+    'utf8'
+  );
+
+  assert.match(edgeFunction, /from '\.\/attachment-validation\.ts'/);
+  assert.match(edgeFunction, /getUser\(token\)/);
+  assert.match(edgeFunction, /uploader_id:\s*authData\.user\.id/);
+  assert.match(edgeFunction, /room_id:\s*room\.id/);
+  assert.match(edgeFunction, /mimetype:\s*details\.mime/);
+  assert.doesNotMatch(edgeFunction, /uploader_id:\s*form\.get|room_id:\s*roomId|mimetype:\s*file\.type/);
+  assert.match(edgeValidation, /MAX_FILE_SIZE = 10 \* 1024 \* 1024/);
+  assert.match(edgeValidation, /validateSignature/);
 });

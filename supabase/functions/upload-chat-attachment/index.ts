@@ -1,5 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { describeAttachment } from '../../../js/attachment-validation.js';
+import { describeAttachment } from './attachment-validation.ts';
 
 const BUCKET = 'chat-attachments';
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
@@ -85,7 +85,8 @@ Deno.serve(async request => {
     upsert: false,
     metadata: {
       uploader_id: authData.user.id,
-      room_id: room.id
+      room_id: room.id,
+      mimetype: details.mime
     }
   });
   if (uploadError) return respond(400, { error: uploadError.message });

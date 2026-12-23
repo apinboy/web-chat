@@ -1,6 +1,7 @@
 import { signIn, signUp, signOut, getSession, watchAuth } from './auth.js';
 import { listRooms, createRoom } from './rooms.js';
 import { getMessages, sendMessage, getAttachmentUrl, watchMessages, stopWatching } from './chat.js';
+import { safeAttachmentName } from './attachment-validation.js';
 
 const el = id => document.getElementById(id);
 let user = null;
@@ -63,12 +64,28 @@ function setAttachmentPicker(input, other) {
   });
 }
 
+async function setFreshImageUrl(image, message, retries = 1) {
+  image.onerror = async () => {
+    if (retries > 0) {
+      try {
+        await setFreshImageUrl(image, message, retries - 1);
+        return;
+      } catch (error) {
+        notice(`無法載入圖片附件：${error.message}`);
+        return;
+      }
+    }
+    notice(`無法載入圖片：${message.attachment_name || '附件'}`);
+  };
+  image.src = await getAttachmentUrl(message);
+}
+
 function showImagePreview(message, image) {
   const dialog = el('image-dialog');
   image.addEventListener('click', async () => {
     notice();
     try {
-      el('image-preview').src = await getAttachmentUrl(message);
+      await setFreshImageUrl(el('image-preview'), message);
       dialog.showModal();
     } catch (error) {
       notice(`無法預覽附件：${error.message}`);
@@ -91,15 +108,10 @@ function renderAttachment(message, box) {
     image.className = 'message-thumbnail';
     image.alt = message.attachment_name || '聊天圖片附件';
     image.loading = 'lazy';
-    image.addEventListener('error', () => {
-      notice(`無法載入圖片：${message.attachment_name || '附件'}`);
-    }, { once: true });
     showImagePreview(message, preview);
     preview.append(image);
     attachment.append(preview);
-    getAttachmentUrl(message).then(url => {
-      image.src = url;
-    }).catch(error => {
+    setFreshImageUrl(image, message).catch(error => {
       notice(`無法載入附件：${error.message}`);
     });
   } else {
@@ -115,12 +127,17 @@ function renderAttachment(message, box) {
       download.disabled = true;
       try {
         const url = await getAttachmentUrl(message, true);
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`下載請求失敗（HTTP ${response.status}）。`);
+        const objectUrl = URL.createObjectURL(await response.blob());
         const link = document.createElement('a');
-        link.href = url;
+        link.href = objectUrl;
+        link.download = safeAttachmentName(message.attachment_name || 'attachment');
         link.rel = 'noopener';
         document.body.append(link);
         link.click();
         link.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
       } catch (error) {
         notice(`附件下載失敗：${error.message}`);
       } finally {

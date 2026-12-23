@@ -31,7 +31,16 @@ create table if not exists public.messages (
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/zip'
     ) and
     attachment_size is not null and attachment_size between 1 and 10485760 and
-    attachment_path ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|jpeg|png|webp|pdf|docx|xlsx|zip)$'
+    attachment_path ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|jpeg|png|webp|pdf|docx|xlsx|zip)$' and
+    (
+      (attachment_path ~* '[.]jpe?g$' and attachment_mime = 'image/jpeg') or
+      (attachment_path ~* '[.]png$' and attachment_mime = 'image/png') or
+      (attachment_path ~* '[.]webp$' and attachment_mime = 'image/webp') or
+      (attachment_path ~* '[.]pdf$' and attachment_mime = 'application/pdf') or
+      (attachment_path ~* '[.]docx$' and attachment_mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') or
+      (attachment_path ~* '[.]xlsx$' and attachment_mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') or
+      (attachment_path ~* '[.]zip$' and attachment_mime = 'application/zip')
+    )
    )
  )
 );
@@ -47,7 +56,15 @@ create policy "signed in can send messages" on public.messages for insert to aut
  (select auth.uid()) = user_id and
  (attachment_path is null or (
    (storage.foldername(attachment_path))[1] = room_id::text and
-   (storage.foldername(attachment_path))[2] = user_id::text
+   (storage.foldername(attachment_path))[2] = user_id::text and
+   exists (
+     select 1 from storage.objects object
+     where object.bucket_id = 'chat-attachments'
+       and object.name = attachment_path
+       and object.metadata->>'uploader_id' = (select auth.uid()::text)
+       and object.metadata->>'room_id' = room_id::text
+       and object.metadata->>'mimetype' = attachment_mime
+   )
  ))
 );
 -- 若 publication 尚未含此資料表，啟用新訊息即時同步
@@ -68,18 +85,15 @@ on conflict (id) do update set
  file_size_limit = excluded.file_size_limit,
  allowed_mime_types = excluded.allowed_mime_types;
 
-create policy "authenticated can read chat attachments" on storage.objects
-for select to authenticated using (bucket_id = 'chat-attachments');
-create policy "users can upload own chat attachments" on storage.objects
-for insert to authenticated with check (
- bucket_id = 'chat-attachments' and owner_id = (select auth.uid()::text) and
- (storage.foldername(name))[1] ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' and
- (storage.foldername(name))[2] = (select auth.uid()::text) and
- exists (select 1 from public.rooms where id::text = (storage.foldername(name))[1]) and
- storage.filename(name) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](jpg|jpeg|png|webp|pdf|docx|xlsx|zip)$'
+create policy "authenticated can read own or messaged attachments" on storage.objects
+for select to authenticated using (
+ bucket_id = 'chat-attachments' and
+ (
+  metadata->>'uploader_id' = (select auth.uid()::text) or
+  exists (select 1 from public.messages where attachment_path = storage.objects.name)
+ )
 );
 create policy "users can clean up own chat attachments" on storage.objects
 for delete to authenticated using (
- bucket_id = 'chat-attachments' and owner_id = (select auth.uid()::text) and
- (storage.foldername(name))[2] = (select auth.uid()::text)
+ bucket_id = 'chat-attachments' and metadata->>'uploader_id' = (select auth.uid()::text)
 );

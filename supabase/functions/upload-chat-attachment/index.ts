@@ -70,11 +70,19 @@ Deno.serve(async request => {
   if (!details) return respond(400, { error: 'A file is required.' });
 
   const { data: room, error: roomError } = await userClient.from('rooms')
-    .select('id')
+    .select('id,status')
     .eq('id', roomId)
     .maybeSingle();
   if (roomError) return respond(500, { error: 'Could not verify the chat room.' });
   if (!room) return respond(404, { error: 'Chat room was not found.' });
+  if (room.status !== 'active') {
+    return respond(403, { error: 'Attachments cannot be uploaded to locked or deleted groups.' });
+  }
+  const { data: canWrite, error: permissionError } = await userClient.rpc('chat_can_write_room', {
+    target_room: room.id
+  });
+  if (permissionError) return respond(500, { error: 'Could not verify permission to upload to this group.' });
+  if (!canWrite) return respond(403, { error: 'You are not a member of this group.' });
 
   const admin = createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false }

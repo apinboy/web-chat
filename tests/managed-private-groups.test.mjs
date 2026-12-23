@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { isCurrentSuperAdmin, SUPER_ADMIN_EMAIL, SUPER_ADMIN_ID } from '../supabase/functions/permanently-delete-group/authorization.mjs';
 
 const sql = await readFile(new URL('../migrations/managed_private_groups.sql', import.meta.url), 'utf8');
 const schema = await readFile(new URL('../schema.sql', import.meta.url), 'utf8');
@@ -11,6 +12,12 @@ const uploadFunction = await readFile(
 );
 const deletionFunction = await readFile(
   new URL('../supabase/functions/permanently-delete-group/index.ts', import.meta.url), 'utf8'
+);
+const workflow = await readFile(
+  new URL('../supabase/functions/permanently-delete-group/workflow.mjs', import.meta.url), 'utf8'
+);
+const storageListing = await readFile(
+  new URL('../supabase/functions/permanently-delete-group/storage-listing.mjs', import.meta.url), 'utf8'
 );
 
 test('migration preserves existing public rooms and requires approval for new members', () => {
@@ -47,6 +54,8 @@ test('lock, soft delete, legal hold, and restore actions preserve data and audit
   assert.match(sql, /prevent_group_data_delete_on_hold/);
   assert.match(sql, /Messages under legal hold cannot be deleted/);
   assert.match(sql, /chat_can_delete_unreferenced_attachment/);
+  assert.match(sql, /chat_lock_active_room_for_message/);
+  assert.match(sql, /before insert on public\.messages/);
   assert.match(sql, /'legal_hold_enabled'/);
   assert.match(sql, /'legal_hold_released'/);
   assert.match(sql, /'soft_deleted'/);
@@ -60,15 +69,22 @@ test('permanent deletion is service-role-only, hold-checked, and cleans Storage 
   assert.match(sql, /'permanently_deleted'/);
   assert.match(sql, /'permanent_delete_started', trim\(deletion_reason\)/);
   assert.match(sql, /room_state <> 'purging'/);
-  assert.match(sql, /job_status <> 'pending'/);
+  assert.match(sql, /job_status <> 'cleaned'/);
   assert.match(sql, /job_actor <> actor/);
-  assert.match(sql, /Cannot complete after cleanup failure/);
+  assert.match(sql, /Storage cleanup has not been confirmed/);
   assert.match(sql, /lower\(u\.email\) = 'apinboy@gmail\.com'/);
-  assert.match(deletionFunction, /authData\.user\.id !== SUPER_ADMIN_ID/);
+  assert.match(deletionFunction, /userClient\.rpc\('chat_is_super_admin'\)/);
+  assert.match(deletionFunction, /isCurrentSuperAdmin\(authData\.user, profile, helperResult\)/);
   assert.match(deletionFunction, /input\.reason\.trim\(\)/);
-  assert.match(deletionFunction, /storage\.from\(BUCKET\)\.remove/);
-  assert.match(deletionFunction, /complete_group_permanent_delete/);
+  assert.match(workflow, /complete_group_permanent_delete/);
   assert.match(deletionFunction, /fail_group_permanent_delete/);
+  assert.match(deletionFunction, /console\.error\(JSON\.stringify/);
+  assert.match(deletionFunction, /Permanent deletion failed\. Please retry or contact an administrator\./);
+  assert.doesNotMatch(deletionFunction, /return respond\(500, \{ error: `\$\{message\}/);
+  assert.match(workflow, /begin_group_permanent_delete/);
+  assert.match(workflow, /mark_group_permanent_delete_cleaned/);
+  assert.match(workflow, /complete_group_permanent_delete/);
+  assert.match(storageListing, /storage\.from\('chat-attachments'\)\.remove/);
   assert.match(app, /window\.confirm\(`確定永久刪除/);
   assert.match(app, /window\.confirm\('再次確認/);
 });
@@ -83,27 +99,44 @@ test('room read permission requires an existing room and active membership for n
 });
 
 test('permanent cleanup discovers Storage and database attachments, retries, and verifies empty Storage', () => {
-  assert.match(deletionFunction, /listGroupObjects/);
   assert.match(deletionFunction, /listDatabaseAttachmentPaths/);
-  assert.match(deletionFunction, /\[\.\.\.new Set\(\[\.\.\.storagePaths, \.\.\.databasePaths\]\)\]/);
+  assert.match(workflow, /\[\.\.\.new Set\(\[\.\.\.storagePaths, \.\.\.databasePaths\]\)\]/);
   assert.doesNotMatch(deletionFunction, /paths:\s*input\.(paths|object_paths)/);
-  assert.match(deletionFunction, /for \(let index = 0; index < objectPaths\.length; index \+= 100\)/);
-  assert.match(deletionFunction, /const remaining = await listGroupObjects/);
-  assert.match(deletionFunction, /if \(!remaining\.length\) break/);
-  assert.match(deletionFunction, /finalRemaining/);
-  assert.match(deletionFunction, /for \(let attempt = 0; attempt < 5; attempt\+\+\)/);
   assert.match(deletionFunction, /fail_group_permanent_delete/);
   assert.match(deletionFunction, /actor: authData\.user\.id/);
   assert.match(deletionFunction, /assertDeletionAllowed/);
+  assert.match(workflow, /await listGroupObjects\(admin\.storage, roomId\)/);
+  assert.match(workflow, /if \(remaining\.length\)/);
+});
+
+test('permanent deletion rejects a suspended or non-super-admin account', () => {
+  const user = { id: SUPER_ADMIN_ID, email: SUPER_ADMIN_EMAIL };
+  assert.equal(isCurrentSuperAdmin(user, {
+    user_id: SUPER_ADMIN_ID,
+    status: 'approved',
+    is_super_admin: true
+  }, true), true);
+  assert.equal(isCurrentSuperAdmin(user, {
+    user_id: SUPER_ADMIN_ID,
+    status: 'suspended',
+    is_super_admin: true
+  }, true), false);
+  assert.equal(isCurrentSuperAdmin(user, {
+    user_id: SUPER_ADMIN_ID,
+    status: 'approved',
+    is_super_admin: false
+  }, true), false);
+  assert.equal(isCurrentSuperAdmin(user, {
+    user_id: SUPER_ADMIN_ID,
+    status: 'approved',
+    is_super_admin: true
+  }, false), false);
 });
 
 test('cleanup failure and missing or retained attachments cannot complete the deletion', () => {
-  assert.match(deletionFunction, /附件清理失敗/);
-  assert.match(deletionFunction, /Storage 清空驗證失敗/);
-  assert.match(deletionFunction, /仍有 \$\{remaining\.length\} 個附件未能清理/);
-  assert.match(deletionFunction, /清理期間偵測到資料保留/);
-  assert.match(sql, /status text not null default 'pending'/);
-  assert.match(sql, /job_status <> 'pending'/);
+  assert.match(workflow, /Storage verification found/);
+  assert.match(sql, /status in \('pending', 'failed', 'cleaned'\)/);
+  assert.match(sql, /job_status <> 'cleaned'/);
   assert.match(sql, /update public\.group_permanent_delete_jobs set status = 'failed'/);
 });
 
@@ -113,8 +146,32 @@ test('legal hold blocks permanent deletion and makes Storage deletion checks hol
   assert.match(sql, /chat_can_delete_unreferenced_attachment/);
   assert.match(sql, /r\.legal_hold/);
   assert.match(deletionFunction, /data\.legal_hold/);
-  assert.match(deletionFunction, /清理期間偵測到資料保留/);
+  assert.match(deletionFunction, /legal_hold/);
   assert.match(sql, /prevent_group_data_delete_on_hold/);
+});
+
+test('permanent deletion RPC arguments match Edge calls and uploads cannot race purging', () => {
+  for (const functionName of [
+    'begin_group_permanent_delete',
+    'mark_group_permanent_delete_cleaned',
+    'complete_group_permanent_delete',
+    'fail_group_permanent_delete'
+  ]) {
+    assert.match(functionName === 'fail_group_permanent_delete' ? deletionFunction : workflow,
+      new RegExp(`'${functionName}'`));
+  }
+  assert.match(sql, /function public\.begin_group_permanent_delete\(\s*target_room uuid, actor uuid, paths text\[\], deletion_reason text/);
+  assert.match(sql, /function public\.mark_group_permanent_delete_cleaned\(target_room uuid, actor uuid\)/);
+  assert.match(sql, /function public\.complete_group_permanent_delete\(target_room uuid, actor uuid\)/);
+  assert.match(sql, /function public\.fail_group_permanent_delete\(\s*target_room uuid, actor uuid, error_message text/);
+  assert.match(sql, /reserve_chat_attachment_upload\(target_room uuid, target_object_id uuid\)/);
+  assert.match(sql, /release_chat_attachment_upload\(target_object_id uuid\)/);
+  assert.match(sql, /An attachment upload is still in progress/);
+  assert.match(sql, /for key share/);
+  assert.match(sql, /for update/);
+  assert.match(uploadFunction, /rpc\('reserve_chat_attachment_upload'/);
+  assert.match(uploadFunction, /rpc\('release_chat_attachment_upload'/);
+  assert.match(uploadFunction, /rpc\('chat_can_write_room'/);
 });
 
 test('upload Edge Function blocks attachments for inactive groups and schema includes migration', () => {

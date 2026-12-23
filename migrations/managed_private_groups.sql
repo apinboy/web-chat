@@ -134,10 +134,25 @@ create table if not exists public.group_permanent_delete_jobs (
   room_id uuid primary key,
   object_paths text[] not null,
   started_by uuid not null,
-  status text not null check (status in ('pending', 'failed')),
+  status text not null check (status in ('pending', 'failed', 'cleaned')),
   last_error text,
   updated_at timestamptz not null default now()
 );
+create table if not exists public.group_attachment_uploads (
+  object_id uuid primary key,
+  room_id uuid not null references public.rooms(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create index if not exists group_attachment_uploads_room_time_idx
+  on public.group_attachment_uploads (room_id, created_at);
+alter table public.group_attachment_uploads enable row level security;
+revoke all on public.group_attachment_uploads from anon, authenticated;
+alter table public.group_permanent_delete_jobs
+  drop constraint if exists group_permanent_delete_jobs_status_check;
+alter table public.group_permanent_delete_jobs
+  add constraint group_permanent_delete_jobs_status_check
+  check (status in ('pending', 'failed', 'cleaned'));
 
 create or replace function public.chat_is_super_admin()
 returns boolean language sql stable security definer
@@ -217,6 +232,53 @@ as $$
     );
 $$;
 
+create or replace function public.chat_lock_active_room_for_message()
+returns trigger language plpgsql security definer
+set search_path = pg_catalog, public
+as $$
+declare room_state text;
+begin
+  select status into room_state from public.rooms where id = new.room_id for key share;
+  if not found or room_state <> 'active' or not public.chat_can_write_room(new.room_id) then
+    raise exception 'The group does not accept messages.';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.chat_lock_active_room_for_message() from public, anon, authenticated;
+alter function public.chat_lock_active_room_for_message() owner to postgres;
+drop trigger if exists chat_lock_active_room_for_message on public.messages;
+create trigger chat_lock_active_room_for_message
+before insert on public.messages
+for each row execute function public.chat_lock_active_room_for_message();
+
+create or replace function public.reserve_chat_attachment_upload(target_room uuid, target_object_id uuid)
+returns void language plpgsql security definer
+set search_path = pg_catalog, public
+as $$
+declare room_state text;
+begin
+  if auth.uid() is null then raise exception 'Authentication is required.'; end if;
+  select status into room_state from public.rooms where id = target_room for update;
+  if not found or room_state <> 'active' or not public.chat_can_write_room(target_room) then
+    raise exception 'The group does not accept uploads.';
+  end if;
+  insert into public.group_attachment_uploads (object_id, room_id, user_id)
+    values (target_object_id, target_room, auth.uid());
+end;
+$$;
+
+create or replace function public.release_chat_attachment_upload(target_object_id uuid)
+returns void language plpgsql security definer
+set search_path = pg_catalog, public
+as $$
+begin
+  if auth.role() <> 'service_role' then raise exception 'Trusted service role is required.'; end if;
+  delete from public.group_attachment_uploads where group_attachment_uploads.object_id = target_object_id;
+end;
+$$;
+
 revoke all on function public.chat_is_super_admin() from public, anon;
 revoke all on function public.chat_is_approved() from public, anon;
 revoke all on function public.chat_is_room_admin(uuid) from public, anon;
@@ -232,6 +294,12 @@ alter function public.chat_is_approved() owner to postgres;
 alter function public.chat_is_room_admin(uuid) owner to postgres;
 alter function public.chat_can_read_room(uuid) owner to postgres;
 alter function public.chat_can_write_room(uuid) owner to postgres;
+revoke all on function public.reserve_chat_attachment_upload(uuid, uuid) from public, anon;
+revoke all on function public.release_chat_attachment_upload(uuid) from public, anon, authenticated;
+grant execute on function public.reserve_chat_attachment_upload(uuid, uuid) to authenticated;
+grant execute on function public.release_chat_attachment_upload(uuid) to service_role;
+alter function public.reserve_chat_attachment_upload(uuid, uuid) owner to postgres;
+alter function public.release_chat_attachment_upload(uuid) owner to postgres;
 
 alter table public.member_profiles enable row level security;
 alter table public.room_members enable row level security;
@@ -657,6 +725,7 @@ declare current_state text;
 held boolean;
 room_label text;
 saved_paths text[];
+job_state text;
 begin
   if auth.role() <> 'service_role' then raise exception 'Trusted service role is required.'; end if;
   if actor <> '1256920b-010c-4792-b75e-25662ae95355'::uuid
@@ -673,6 +742,11 @@ begin
     from public.rooms where id = target_room and room_type = 'private' for update;
   if not found then raise exception 'Group not found.'; end if;
   if held then raise exception 'Groups under legal hold cannot be permanently deleted.'; end if;
+  delete from public.group_attachment_uploads
+    where room_id = target_room and created_at < now() - interval '30 minutes';
+  if exists (select 1 from public.group_attachment_uploads where room_id = target_room) then
+    raise exception 'An attachment upload is still in progress; retry deletion shortly.';
+  end if;
   if current_state in ('active', 'locked', 'deleted') then
     if exists (select 1 from public.group_permanent_delete_jobs where room_id = target_room) then
       raise exception 'A deletion job already exists; retry cleanup instead.';
@@ -688,8 +762,12 @@ begin
     values (target_room, room_label, actor, 'permanent_delete_started', trim(deletion_reason),
       jsonb_build_object('attachment_count', cardinality(saved_paths)));
   else
-    select object_paths into saved_paths from public.group_permanent_delete_jobs where room_id = target_room;
+    select object_paths, status into saved_paths, job_state
+      from public.group_permanent_delete_jobs where room_id = target_room for update;
     if not found then raise exception 'No tracked deletion job exists for this group.'; end if;
+    if job_state not in ('pending', 'failed', 'cleaned') then
+      raise exception 'The tracked cleanup job is not retryable.';
+    end if;
     if exists (select 1 from unnest(coalesce(paths, '{}'::text[])) p where p not like target_room::text || '/%') then
       raise exception 'Attachment path is outside the target group.';
     end if;
@@ -704,6 +782,40 @@ begin
 end;
 $$;
 
+create or replace function public.mark_group_permanent_delete_cleaned(target_room uuid, actor uuid)
+returns void language plpgsql security definer
+set search_path = pg_catalog, public
+as $$
+declare room_state text;
+declare held boolean;
+declare job_actor uuid;
+declare job_status text;
+begin
+  if auth.role() <> 'service_role' then raise exception 'Trusted service role is required.'; end if;
+  if actor <> '1256920b-010c-4792-b75e-25662ae95355'::uuid
+    or not exists (
+      select 1 from auth.users u
+      join public.member_profiles p on p.user_id = u.id
+      where u.id = actor and lower(u.email) = 'apinboy@gmail.com'
+        and p.status = 'approved' and p.is_super_admin
+    ) then raise exception 'Super administrator permission is required.'; end if;
+  select status, legal_hold into room_state, held
+    from public.rooms where id = target_room and room_type = 'private' for update;
+  if not found then raise exception 'Group not found.'; end if;
+  if held then raise exception 'Groups under legal hold cannot be permanently deleted.'; end if;
+  if room_state <> 'purging' then raise exception 'The group is not in purging state.'; end if;
+  select status, started_by into job_status, job_actor
+    from public.group_permanent_delete_jobs where room_id = target_room for update;
+  if not found or job_status not in ('pending', 'failed') then
+    raise exception 'The tracked cleanup job is not retryable.';
+  end if;
+  if job_actor <> actor then raise exception 'Cleanup actor does not match the super administrator.'; end if;
+  update public.group_permanent_delete_jobs
+    set status = 'cleaned', last_error = null, updated_at = now()
+    where room_id = target_room;
+end;
+$$;
+
 create or replace function public.fail_group_permanent_delete(
   target_room uuid, actor uuid, error_message text
 )
@@ -713,19 +825,18 @@ as $$
 declare room_label text;
 begin
   if auth.role() <> 'service_role' then raise exception 'Trusted service role is required.'; end if;
-  if actor <> '1256920b-010c-4792-b75e-25662ae95355'::uuid
-    or not exists (
-      select 1 from auth.users u
-      join public.member_profiles p on p.user_id = u.id
-      where u.id = actor
-        and lower(u.email) = 'apinboy@gmail.com'
-        and p.status = 'approved'
-        and p.is_super_admin
-    ) then raise exception 'Super administrator permission is required.'; end if;
+  if actor <> '1256920b-010c-4792-b75e-25662ae95355'::uuid then
+    raise exception 'Invalid cleanup actor.';
+  end if;
   select name into room_label from public.rooms where id = target_room;
   update public.group_permanent_delete_jobs set status = 'failed',
     last_error = left(coalesce(error_message, 'Storage cleanup failed.'), 1000), updated_at = now()
-    where room_id = target_room;
+    where room_id = target_room and started_by = actor
+      and exists (
+        select 1 from public.rooms r
+        where r.id = target_room and r.status = 'purging' and r.room_type = 'private'
+      );
+  if not found then raise exception 'No matching deletion job can be marked failed.'; end if;
   if found and room_label is not null then
     insert into public.group_audit_logs (room_id, room_name, actor_id, action, reason)
     select target_room, room_label, started_by, 'permanent_delete_failed',
@@ -765,8 +876,7 @@ begin
   if not found then
     raise exception 'No tracked deletion job exists for this group.';
   end if;
-  if job_status <> 'pending' then raise exception 'The cleanup job is not in pending state.'; end if;
-  if job_status = 'failed' then raise exception 'Cannot complete after cleanup failure.'; end if;
+  if job_status <> 'cleaned' then raise exception 'Storage cleanup has not been confirmed.'; end if;
   if job_actor <> actor then raise exception 'Cleanup actor does not match the super administrator.'; end if;
   insert into public.group_audit_logs (room_id, room_name, actor_id, action)
   values (target_room, room_label, actor, 'permanently_deleted');
@@ -776,12 +886,15 @@ end;
 $$;
 
 revoke all on function public.begin_group_permanent_delete(uuid, uuid, text[], text) from public, anon, authenticated;
+revoke all on function public.mark_group_permanent_delete_cleaned(uuid, uuid) from public, anon, authenticated;
 revoke all on function public.fail_group_permanent_delete(uuid, uuid, text) from public, anon, authenticated;
 revoke all on function public.complete_group_permanent_delete(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.begin_group_permanent_delete(uuid, uuid, text[], text) to service_role;
+grant execute on function public.mark_group_permanent_delete_cleaned(uuid, uuid) to service_role;
 grant execute on function public.fail_group_permanent_delete(uuid, uuid, text) to service_role;
 grant execute on function public.complete_group_permanent_delete(uuid, uuid) to service_role;
 alter function public.begin_group_permanent_delete(uuid, uuid, text[], text) owner to postgres;
+alter function public.mark_group_permanent_delete_cleaned(uuid, uuid) owner to postgres;
 alter function public.fail_group_permanent_delete(uuid, uuid, text) owner to postgres;
 alter function public.complete_group_permanent_delete(uuid, uuid) owner to postgres;
 

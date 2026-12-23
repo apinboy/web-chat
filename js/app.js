@@ -8,6 +8,7 @@ import {
 } from './rooms.js';
 import { getMessages, sendMessage, getAttachmentUrl, watchMessages, stopWatching } from './chat.js';
 import { safeAttachmentName } from './attachment-validation.js';
+import { loadRoomContent } from './room-loading.mjs';
 
 const el = id => document.getElementById(id);
 let user = null;
@@ -230,23 +231,27 @@ function askReason(message) {
   return reason.trim();
 }
 
-async function refreshGroupAdminPanel() {
-  const isPrivate = activeRoom?.room_type === 'private';
-  const isAdmin = activeRoomRole === 'admin';
+async function refreshGroupAdminPanel(version = roomVersion) {
+  const room = activeRoom;
+  const role = activeRoomRole;
+  const isPrivate = room?.room_type === 'private';
+  const isAdmin = role === 'admin';
   const isSuperAdmin = profile.is_super_admin;
   const canManage = isAdmin || isSuperAdmin;
   el('group-admin-panel').hidden = !isPrivate || !canManage;
   if (!isPrivate || !canManage) return;
 
-  el('rename-name').value = activeRoom.name;
-  el('rename-form').hidden = !(isAdmin || isSuperAdmin) || activeRoom.status !== 'active';
+  el('rename-name').value = room.name;
+  el('rename-form').hidden = !(isAdmin || isSuperAdmin) || room.status !== 'active';
   const [requests, members, audit] = await Promise.all([
-    listJoinRequests(activeRoom.id),
-    listRoomMembers(activeRoom.id),
-    listRoomAudit(activeRoom.id)
+    listJoinRequests(room.id),
+    listRoomMembers(room.id),
+    listRoomAudit(room.id)
   ]);
+  if (version !== roomVersion || activeRoom?.id !== room.id) return;
   const applicantProfiles = await listProfiles(requests.map(request => request.user_id));
   const memberProfiles = await listProfiles(members.map(member => member.user_id));
+  if (version !== roomVersion || activeRoom?.id !== room.id) return;
   const applicantNames = new Map(applicantProfiles.map(item => [item.user_id, item.display_name || item.email]));
   const memberNames = new Map(memberProfiles.map(item => [item.user_id, item.display_name || item.email]));
 
@@ -256,7 +261,7 @@ async function refreshGroupAdminPanel() {
     const row = document.createElement('li');
     row.className = 'admin-row';
     addText(row, `${applicantNames.get(request.user_id) || request.user_id}：${request.reason}`);
-    if (activeRoom.status === 'active') {
+    if (room.status === 'active') {
       addAction(row, '核准', () => reviewJoinRequest(request.id, true));
       addAction(row, '拒絕', () => reviewJoinRequest(request.id, false), true);
     }
@@ -270,9 +275,9 @@ async function refreshGroupAdminPanel() {
     const row = document.createElement('li');
     row.className = 'admin-row';
     addText(row, `${memberNames.get(member.user_id) || member.user_id}（${member.role}）`);
-    if (activeRoom.status === 'active' &&
+    if (room.status === 'active' &&
         (isSuperAdmin || (member.role === 'member' && member.user_id !== user.id))) {
-      addAction(row, '移除', () => removeGroupMember(activeRoom.id, member.user_id), true);
+      addAction(row, '移除', () => removeGroupMember(room.id, member.user_id), true);
     }
     memberList.append(row);
   }
@@ -411,11 +416,13 @@ async function refreshSuperAdminPanel() {
 async function enterRoom(room) {
   const version = ++roomVersion;
   await stopWatching(channel);
+  if (version !== roomVersion) return;
   channel = null;
   activeRoom = room;
   activeRoomRole = null;
   seen.clear();
   el('messages').replaceChildren();
+  notice();
   el('room-title').textContent = `${room.name}${room.status !== 'active' ? ` · ${room.status}` : ''}`;
   setComposerBusy(sending);
   document.querySelectorAll('.rooms button').forEach(button => {
@@ -425,15 +432,30 @@ async function enterRoom(room) {
   try {
     if (room.room_type === 'private') {
       const members = await listRoomMembers(room.id);
+      if (version !== roomVersion) return;
       activeRoomRole = members.find(member => member.user_id === user.id)?.role || null;
     }
     setComposerBusy(sending);
-    await refreshGroupAdminPanel();
-    const rows = await getMessages(room.id, profile.is_super_admin);
-    if (version !== roomVersion) return;
-    for (const row of rows) renderMessage(row);
+    await loadRoomContent({
+      loadMessages: () => getMessages(room.id, profile.is_super_admin),
+      loadAdminPanel: () => refreshGroupAdminPanel(version),
+      isCurrent: () => version === roomVersion,
+      onMessages: rows => rows.forEach(renderMessage),
+      onError: ({ messageError, adminPanelError }) => {
+        const errors = [];
+        if (messageError) {
+          errors.push(`聊天訊息載入失敗：${messageError.message || '請稍後重試。'}`);
+        }
+        if (adminPanelError) {
+          errors.push(`群組管理面板載入失敗，聊天訊息仍可使用：${adminPanelError.message || '請稍後重試。'}`);
+        }
+        notice(errors.join(' '));
+      }
+    });
   } catch (error) {
-    notice(error.message);
+    if (version === roomVersion) {
+      notice(`無法載入群組成員與角色資訊：${error.message || '請稍後重試。'}`);
+    }
   }
 }
 

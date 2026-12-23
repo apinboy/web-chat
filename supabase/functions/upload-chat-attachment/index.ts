@@ -43,6 +43,13 @@ Deno.serve(async request => {
   const { data: authData, error: authError } = await userClient.auth.getUser(token);
   if (authError || !authData.user) return respond(401, { error: 'Authentication is invalid or expired.' });
 
+  const { data: profile, error: profileError } = await userClient.from('profiles')
+    .select('status')
+    .eq('id', authData.user.id)
+    .maybeSingle();
+  if (profileError) return respond(500, { error: 'Could not verify membership status.' });
+  if (profile?.status !== 'approved') return respond(403, { error: 'An approved membership is required.' });
+
   let form: FormData;
   try {
     form = await request.formData();
@@ -70,11 +77,20 @@ Deno.serve(async request => {
   if (!details) return respond(400, { error: 'A file is required.' });
 
   const { data: room, error: roomError } = await userClient.from('rooms')
-    .select('id')
+    .select('id,is_private')
     .eq('id', roomId)
     .maybeSingle();
   if (roomError) return respond(500, { error: 'Could not verify the chat room.' });
   if (!room) return respond(404, { error: 'Chat room was not found.' });
+  if (room.is_private) {
+    const { data: membership, error: membershipError } = await userClient.from('room_members')
+      .select('room_id')
+      .eq('room_id', room.id)
+      .eq('user_id', authData.user.id)
+      .maybeSingle();
+    if (membershipError) return respond(500, { error: 'Could not verify private room membership.' });
+    if (!membership) return respond(403, { error: 'Private room membership is required.' });
+  }
 
   const admin = createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false }

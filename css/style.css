@@ -49,3 +49,233 @@ button:hover{background:#174a9e}button:disabled{opacity:.5;cursor:default}
 #notice{min-height:1.5em;color:#9d2e37}
 #identity{display:flex;gap:12px;align-items:center}
 @media(max-width:750px){.layout{grid-template-columns:1fr}.management-grid{grid-template-columns:1fr}.conversation{min-height:420px}.messages{min-height:250px}header{flex-wrap:wrap}.message-thumbnail{max-width:100%;max-height:200px}.send-row{align-items:center}}
+
+/* ===== UI Tabs ===== */
+
+.app-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 16px;
+  flex-wrap: wrap;
+}
+
+.app-tabs button {
+  background: #e8eef8;
+  color: #203b66;
+}
+
+.app-tabs button.active {
+  background: #245dc1;
+  color: white;
+}
+
+.app-tabs button:focus-visible {
+  outline: 3px solid #e49c20;
+  outline-offset: 2px;
+}
+
+.management-page {
+  margin-top: 12px;
+}
+
+#group-page > section {
+  margin: 16px 0;
+  padding: 12px;
+  background: #f8faff;
+  border-radius: 10px;
+}
+
+/* ===== Chat First Layout ===== */
+
+#chat-panel:not([hidden]) {
+  height: clamp(460px, calc(100dvh - 205px), 1100px);
+  min-height: 0;
+}
+
+#chat-panel > aside {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+#chat-panel .conversation {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#chat-panel .messages {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+}
+
+#chat-panel #message-form {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+#chat-panel #message-input {
+  flex: 1 1 180px;
+}
+
+#chat-panel .composer {
+  flex: 1 1 240px;
+}
+
+/* ===== Mobile ===== */
+
+@media (max-width: 750px) {
+  .wrap {
+    padding: 12px;
+  }
+
+  .app-tabs button {
+    flex: 1 1 auto;
+    padding: 10px 8px;
+  }
+
+  #chat-panel:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    height: clamp(460px, calc(100dvh - 180px), 1000px);
+  }
+
+  #chat-panel > aside {
+    flex: 0 0 auto;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+
+  #chat-panel .conversation {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 12px;
+  }
+
+  #chat-panel .messages {
+    min-height: 0;
+  }
+}
+
+/* ===== Phase 4.2A Account Menu ===== */
+
+.account {
+  position: relative;
+}
+
+.account-avatar {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  color: #245dc1;
+  border: 2px solid #245dc1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.account-avatar:hover {
+  background: #eaf1fb;
+}
+
+.account-avatar:focus-visible {
+  outline: 3px solid #e49c20;
+  outline-offset: 3px;
+}
+
+.account-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  width: min(280px, calc(100vw - 24px));
+  background: #ffffff;
+  border: 1px solid #dbe3ef;
+  border-radius: 12px;
+  box-shadow: 0 8px 28px #20304c30;
+  padding: 8px;
+  z-index: 100;
+}
+
+.account-menu-header {
+  padding: 12px;
+  font-weight: 600;
+  color: #203b66;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid #e0e6ef;
+}
+
+.account-menu button {
+  display: block;
+  width: 100%;
+  margin: 3px 0;
+  text-align: left;
+  background: transparent;
+  color: #203b66;
+  border-radius: 8px;
+}
+
+.account-menu button:hover:not(:disabled) {
+  background: #eaf1fb;
+}
+
+.account-menu button:disabled {
+  opacity: 0.45;
+}
+
+.account-menu hr {
+  border: 0;
+  border-top: 1px solid #e0e6ef;
+  margin: 8px 0;
+}
+
+.account-dialog {
+  width: min(420px, calc(100vw - 24px));
+  max-width: 100%;
+  border: 0;
+  border-radius: 14px;
+  padding: 24px;
+  box-shadow: 0 12px 40px #0004;
+}
+
+.account-dialog::backdrop {
+  background: #10172299;
+}
+
+.account-dialog .actions {
+  justify-content: flex-end;
+}
+
+.account-dialog .secondary {
+  background: #eaf1fb;
+  color: #203b66;
+}
+
+.account-dialog .secondary:hover {
+  background: #d8e5f7;
+}
+
+@media (max-width: 750px) {
+  .account-avatar {
+    width: 44px;
+    height: 44px;
+  }
+
+  .account-menu {
+    right: 0;
+  }
+}
+
+/* Password dialog validation */
+#password-error {
+  color: #a42c37;
+  background: #fff0f1;
+  border: 1px solid #e5b5bb;
+  border-radius: 8px;
+  padding: 10px;
+  margin: 10px 0;
+}

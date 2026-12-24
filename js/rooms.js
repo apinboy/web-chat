@@ -15,6 +15,12 @@ export async function getMyProfile(userId) {
   return data;
 }
 
+export async function updateMyDisplayName(name) {
+  return rpc('update_my_display_name', {
+    new_name: name.trim()
+  });
+}
+
 export async function listRooms() {
   const { data, error } = await db.from('rooms')
     .select('id,name,created_at,room_type,status,legal_hold')

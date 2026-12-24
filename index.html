@@ -1,11 +1,131 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Supabase 群聊</title><link rel="stylesheet" href="./css/style.css"></head>
-<body><main class="wrap"><header><h1>💬 群聊聊天室</h1><div id="identity" hidden><span id="who"></span><button id="logout" type="button">登出</button></div></header><p id="notice" role="status" aria-live="polite"></p>
-<section id="auth-panel" class="card"><h2>登入 / 註冊</h2><form id="auth-form"><label>Email<input id="email" type="email" required autocomplete="email"></label><label>密碼<input id="password" type="password" minlength="6" required autocomplete="current-password"></label><label>顯示名稱（註冊用）<input id="nickname" maxlength="30" placeholder="選填"></label><div class="actions"><button type="submit">登入</button><button type="button" id="signup">註冊</button></div></form></section>
+<body><main class="wrap"><header><h1>💬 群聊聊天室</h1><div id="identity" hidden>
+  <div class="account">
+    <button
+      id="account-avatar"
+      class="account-avatar"
+      type="button"
+      aria-label="開啟帳號選單"
+      aria-haspopup="true"
+      aria-expanded="false"
+      aria-controls="account-menu"
+    >
+      <span id="avatar-text"></span>
+    </button>
+
+    <div id="account-menu" class="account-menu" hidden>
+      <div class="account-menu-header">
+        <span id="who"></span>
+      </div>
+
+      <button id="edit-display-name" type="button">
+        ✏️ 修改顯示名稱
+      </button>
+
+      <button id="change-password" type="button">
+        🔑 變更密碼
+      </button>
+
+      <button id="delete-account" type="button" disabled>
+        🗑️ 刪除會員（後續開放）
+      </button>
+
+      <hr>
+
+      <button id="logout" type="button">
+        🚪 登出
+      </button>
+    </div>
+  </div>
+</div></header><p id="notice" role="status" aria-live="polite"></p>
+<section id="auth-panel" class="card"><h2>登入 / 註冊</h2><form id="auth-form"><label>Email<input id="email" type="email" required autocomplete="email"></label><label>密碼<input id="password" type="password" minlength="6" required autocomplete="current-password"></label><label>顯示名稱（註冊用）<input id="nickname" maxlength="50" placeholder="註冊時必填"></label><div class="actions"><button type="submit">登入</button><button type="button" id="signup">註冊</button></div></form></section>
 <section id="approval-panel" class="card" hidden><h2>會員審核</h2><p id="approval-message"></p></section>
+
+<nav id="ui-tabs" class="app-tabs" aria-label="主要功能" hidden>
+  <button type="button" data-page="chat">💬 聊天</button>
+  <button type="button" data-page="groups">👥 群組管理</button>
+  <button type="button" data-page="admin" hidden>⚙️ 最高管理員</button>
+</nav>
+
+<section id="group-page" class="card management-page" hidden>
+  <h2>👥 群組管理</h2>
+  <label for="manage-room-select">選擇要管理的私人群組</label>
+<select id="manage-room-select">
+  <option value="">請選擇群組</option>
+</select>
+<p id="group-context" class="muted">
+    請先在聊天分頁選擇私人群組。
+  </p>
+</section>
+
+<section id="admin-page" class="management-page" hidden></section>
 <section id="chat-panel" class="layout" hidden><aside class="card">
   <h2>聊天室</h2><h3>可加入的聊天室</h3><ul id="room-list" class="rooms"></ul>
   <section id="discover-panel" hidden><h3>私人群組</h3><ul id="discover-list" class="rooms"></ul></section>
   <section id="group-request-panel" hidden><h3>申請建立群組</h3><form id="group-request-form"><label>群組名稱<input id="group-request-name" maxlength="50" required></label><label>申請原因<textarea id="group-request-reason" maxlength="1000" required></textarea></label><button type="submit">送出建群申請</button></form></section>
   <section id="group-admin-panel" hidden><h3>群組管理</h3><form id="rename-form"><label>群組名稱<input id="rename-name" maxlength="50" required></label><button type="submit">修改名稱</button></form><h4>加入申請</h4><ul id="join-request-list"></ul><h4>群組成員</h4><ul id="member-list"></ul><h4>管理紀錄</h4><ul id="audit-list"></ul></section>
-</aside><section class="card conversation"><h2 id="room-title">選擇聊天室</h2><div id="superadmin-panel" class="management card" hidden><h3>最高管理員</h3><div class="management-grid"><section><h4>會員審核與管理</h4><ul id="member-management-list"></ul><h4>會員管理紀錄</h4><ul id="member-audit-list"></ul></section><section><h4>建群申請</h4><ul id="group-application-list"></ul></section><section><h4>建立私人群組</h4><form id="create-group-form"><label>群組名稱<input id="create-group-name" maxlength="50" required></label><label>指定群組 admin（可複選）<select id="create-group-admins" multiple required></select></label><button type="submit">建立群組</button></form></section><section><h4>所有私人群組</h4><ul id="managed-group-list"></ul></section></div></div><div id="messages" class="messages" role="log" aria-live="polite"></div><form id="message-form"><input id="message-input" maxlength="2000" placeholder="輸入訊息…" aria-label="輸入訊息" disabled><div class="composer"><div class="attachment-controls"><input id="photo-input" class="file-input" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden><input id="file-input" class="file-input" type="file" accept=".pdf,.docx,.xlsx,.zip,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/zip" hidden><button id="photo-pick" type="button" class="secondary" disabled>📷 照片</button><button id="file-pick" type="button" class="secondary" disabled>📎 檔案</button><span id="attachment-name" class="attachment-name" aria-live="polite"></span><button id="attachment-clear" type="button" class="secondary clear-attachment" hidden aria-label="移除附件">移除</button></div><div class="send-row"><span id="upload-status" role="status" aria-live="polite"></span><button id="send" type="submit" disabled>傳送</button></div></div></form></section></section></main><dialog id="image-dialog" class="image-dialog" aria-label="圖片預覽"><button id="image-close" type="button" class="dialog-close">關閉</button><img id="image-preview" alt="附件圖片放大預覽"></dialog><script type="module" src="./js/app.js"></script></body></html>
+</aside><section class="card conversation"><h2 id="room-title">選擇聊天室</h2><div id="superadmin-panel" class="management card" hidden><h3>最高管理員</h3><div class="management-grid"><section><h4>會員審核與管理</h4><ul id="member-management-list"></ul><h4>會員管理紀錄</h4><ul id="member-audit-list"></ul></section><section><h4>建群申請</h4><ul id="group-application-list"></ul></section><section><h4>建立私人群組</h4><form id="create-group-form"><label>群組名稱<input id="create-group-name" maxlength="50" required></label><label>指定群組 admin（可複選）<select id="create-group-admins" multiple required></select></label><button type="submit">建立群組</button></form></section><section><h4>所有私人群組</h4><ul id="managed-group-list"></ul></section></div></div><div id="messages" class="messages" role="log" aria-live="polite"></div><form id="message-form"><input id="message-input" maxlength="2000" placeholder="輸入訊息…" aria-label="輸入訊息" disabled><div class="composer"><div class="attachment-controls"><input id="photo-input" class="file-input" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden><input id="file-input" class="file-input" type="file" accept=".pdf,.docx,.xlsx,.zip,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/zip" hidden><button id="photo-pick" type="button" class="secondary" disabled>📷 照片</button><button id="file-pick" type="button" class="secondary" disabled>📎 檔案</button><span id="attachment-name" class="attachment-name" aria-live="polite"></span><button id="attachment-clear" type="button" class="secondary clear-attachment" hidden aria-label="移除附件">移除</button></div><div class="send-row"><span id="upload-status" role="status" aria-live="polite"></span><button id="send" type="submit" disabled>傳送</button></div></div></form></section></section></main><dialog id="password-dialog" class="account-dialog" aria-labelledby="password-dialog-title">
+  <h2 id="password-dialog-title">變更密碼</h2>
+
+  <form id="password-form">
+    <p id="password-error" role="alert" aria-live="assertive" hidden></p>
+    <label for="new-password">新密碼</label>
+    <input
+      id="new-password"
+      type="password"
+      minlength="8"
+      required
+      autocomplete="new-password"
+    >
+
+    <label for="confirm-password">確認新密碼</label>
+    <input
+      id="confirm-password"
+      type="password"
+      minlength="8"
+      required
+      autocomplete="new-password"
+    >
+
+    <p class="muted">密碼至少 8 個字元，請勿使用容易猜測的密碼。</p>
+
+    <div class="actions">
+      <button id="save-password" type="submit">儲存密碼</button>
+      <button id="cancel-password" type="button" class="secondary">取消</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="display-name-dialog" class="account-dialog" aria-labelledby="display-name-title">
+  <h2 id="display-name-title">修改顯示名稱</h2>
+
+  <form id="display-name-form">
+    <label for="new-display-name">新顯示名稱</label>
+
+    <input
+      id="new-display-name"
+      type="text"
+      minlength="1"
+      maxlength="50"
+      required
+      autocomplete="off"
+    >
+
+    <p class="muted">
+      名稱須為 1～50 字，不可重複，也不能包含「管理員」。
+    </p>
+
+    <div class="actions">
+      <button id="save-display-name" type="submit">
+        儲存
+      </button>
+
+      <button id="cancel-display-name" type="button" class="secondary">
+        取消
+      </button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="image-dialog"  class="image-dialog" aria-label="圖片預覽"><button id="image-close" type="button" class="dialog-close">關閉</button><img id="image-preview" alt="附件圖片放大預覽"></dialog><script type="module" src="./js/app.js"></script></body></html>

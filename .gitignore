@@ -1,1 +1,19 @@
 supabase/.temp/
+
+# Local backup files
+*.bak
+
+# PostgreSQL backups
+*.dump
+*.dump.sha256
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Logs
+*.log
